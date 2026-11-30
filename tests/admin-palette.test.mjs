@@ -1,7 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { createAdminState, getEnvironmentModel, resolveTheme, setRuleValue } from '../src/admin/state.mjs';
+import {
+  buildSensorHistory,
+  createAdminState,
+  getEnvironmentModel,
+  getSelectedHistory,
+  historyMonthGrid,
+  normalizeAdminPage,
+  resolveTheme,
+  selectHistoryDate,
+  setRuleValue,
+  shiftHistoryMonth,
+} from '../src/admin/state.mjs';
 
 // Palet admin resmi: 7 warna, masing-masing punya token sendiri.
 const PALETTE = [
@@ -134,4 +145,62 @@ test('tema otomatis admin membedakan siang, sore, dan malam seperti panel penggu
   assert.equal(resolveTheme(auto, new Date(2026, 0, 1, 10, 0)), 'aurora');
   assert.equal(resolveTheme(auto, new Date(2026, 0, 1, 18, 0)), 'sore');
   assert.equal(resolveTheme(auto, new Date(2026, 0, 1, 22, 0)), 'night');
+});
+
+/* ---------- kalender & riwayat sensor ---------- */
+
+test('riwayat adalah halaman admin yang sah dan punya data sensor', () => {
+  assert.equal(normalizeAdminPage('riwayat'), 'riwayat');
+  const state = createAdminState();
+  assert.ok(state.sensorHistory.length >= 30, 'riwayat minimal 30 hari');
+  const day = getSelectedHistory(state);
+  assert.equal(day.readings.length, 24, 'setiap hari punya 24 pembacaan');
+  assert.ok(day.key.match(/^\d{4}-\d{2}-\d{2}$/));
+});
+
+test('setiap pembacaan sensor punya flag kondisi yang konsisten dengan ambang', () => {
+  const state = createAdminState();
+  for (const day of state.sensorHistory) {
+    for (const r of day.readings) {
+      assert.ok(Array.isArray(r.flags), 'flags harus array');
+      const expectHot = r.temperatureC > 30;
+      const expectHumid = r.humidityPercent > 72;
+      assert.equal(r.flags.includes('suhu tinggi'), expectHot);
+      assert.equal(r.flags.includes('lembap tinggi'), expectHumid);
+    }
+    assert.equal(day.okCount + day.badCount, day.readings.length);
+  }
+});
+
+test('kalender punya variasi: ada hari baik dan hari perlu dicek', () => {
+  const days = buildSensorHistory();
+  const ok = days.filter((d) => d.healthy).length;
+  const bad = days.length - ok;
+  assert.ok(ok > 0, 'harus ada hari sehat');
+  assert.ok(bad > 0, 'harus ada hari bermasalah agar kalender tidak seragam');
+});
+
+test('memilih tanggal mengubah catatan yang ditampilkan', () => {
+  const state = createAdminState();
+  const other = state.sensorHistory[0];
+  const next = selectHistoryDate(state, other.key);
+  assert.equal(next.ui.historyDate, other.key);
+  assert.equal(getSelectedHistory(next).key, other.key);
+
+  // tanggal yang tidak ada tidak boleh mengubah state
+  const same = selectHistoryDate(state, '1999-01-01');
+  assert.equal(same.ui.historyDate, state.ui.historyDate);
+});
+
+test('kalender bisa digeser antar bulan dan grid-nya lengkap', () => {
+  const state = createAdminState();
+  const prev = shiftHistoryMonth(state, -1);
+  assert.notEqual(prev.ui.historyMonth, state.ui.historyMonth);
+
+  const [y, m] = state.ui.historyMonth.split('-').map(Number);
+  const cells = historyMonthGrid(state, y, m - 1);
+  const total = new Date(y, m, 0).getDate();
+  const filled = cells.filter((c) => !c.empty);
+  assert.equal(filled.length, total, 'jumlah sel tanggal harus sama dengan hari dalam bulan');
+  assert.equal(cells.length % 7, 0, 'grid harus kelipatan 7');
 });

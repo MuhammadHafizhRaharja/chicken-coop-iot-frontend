@@ -9,7 +9,9 @@ import {
   exitSession,
   filterUsers,
   getEnvironmentModel,
+  getSelectedHistory,
   getTimeTheme,
+  historyMonthGrid,
   markAllNotificationsRead,
   markNotificationRead,
   normalizeAdminPage,
@@ -17,11 +19,14 @@ import {
   resetAdminDemo,
   resolveTheme,
   setCoopFilter,
+  selectHistoryDate,
+  setHistoryMonth,
   setMusicVolume,
   setRuleValue,
   setThemePreference,
   setUserRoleFilter,
   setUserSearch,
+  shiftHistoryMonth,
   summarize,
   toggleActuator,
   toggleCamera,
@@ -31,7 +36,7 @@ import {
   toggleUserActive,
   unreadNotificationCount,
   updateUser,
-} from './state.mjs?v=20261164';
+} from './state.mjs?v=20261223';
 
 const app = document.querySelector('#app');
 const liveAnnouncer = document.querySelector('#live-announcer');
@@ -69,6 +74,13 @@ const P = {
   light: '<path d="M9.4 18.2h5.2M10.4 20.8h3.2M8.6 14.6a6.6 6.6 0 1 1 6.8 0c-.9.7-1.2 1.4-1.4 2.4h-4c-.2-1-.5-1.7-1.4-2.4Z"/>',
   music: '<path d="M9.4 17.6V5.2l11-2v12"/><circle cx="6.6" cy="17.8" r="2.8"/><circle cx="17.6" cy="15.6" r="2.8"/>',
   power: '<path d="M12 3v9"/><path d="M6.4 6.4a8 8 0 1 0 11.2 0"/>',
+  calendar: '<rect x="3.2" y="4.8" width="17.6" height="16" rx="3"/><path d="M8 2.8v4M16 2.8v4M3.2 10h17.6"/>',
+  clock: '<circle cx="12" cy="12" r="8.6"/><path d="M12 7.4V12l3.2 2"/>',
+  thermo: '<path d="M14 14.6V5a2 2 0 1 0-4 0v9.6a4 4 0 1 0 4 0Z"/><path d="M12 17.4v-5"/>',
+  drop: '<path d="M12 3.2S6.4 10 6.4 13.8a5.6 5.6 0 0 0 11.2 0C17.6 10 12 3.2 12 3.2Z"/>',
+  chart: '<path d="M4 20V9M9.4 20V4.6M14.8 20v-7.4M20.2 20v-11"/>',
+  'chart-line': '<path d="M3.4 16.4 8 11l3.6 3.2 5-6.4 4 3.2"/><path d="M3.4 20.4h17.2"/>',
+  trend: '<path d="M3.4 17.6 9 12l3.4 3 4.6-5.6 3.6 2.8"/><path d="M16.6 8.2h4v4"/>',
   'chevron-l': '<path d="M14.5 6 8.5 12l6 6"/>',
   'chevron-r': '<path d="M9.5 6l6 6-6 6"/>',
 };
@@ -77,7 +89,7 @@ const TYPE_ICON = { esp: 'chip', sensor: 'activity', actuator: 'sliders', camera
 
 /* Bottom bar di HP: 4 menu utama + "Lainnya" (sisanya di sheet). */
 const BOTTOM_IDS = ['dashboard', 'users', 'coops', 'control'];
-const BOTTOM_MORE = ['notifications', 'rules', 'cameras', 'logs', 'settings'];
+const BOTTOM_MORE = ['riwayat', 'notifications', 'rules', 'cameras', 'logs', 'settings'];
 
 function icon(name, cls = '') {
   return `<svg class="icon ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name] || P.info}</svg>`;
@@ -87,6 +99,7 @@ function icon(name, cls = '') {
 
 const NAV = [
   { id: 'dashboard', label: 'Dashboard', icon: 'grid', title: 'Dashboard', lede: 'Ringkasan seluruh kandang, perangkat, dan pengguna dalam satu tampilan.' },
+  { id: 'riwayat', label: 'Riwayat', icon: 'calendar', title: 'Riwayat sensor', lede: 'Pilih tanggal untuk melihat catatan pembacaan sensor dan grafik harian.' },
   { id: 'users', label: 'Pengguna', icon: 'users', title: 'Pengguna', lede: 'Kelola akun pengguna dan admin, peran, serta kandang yang mereka pantau.' },
   { id: 'coops', label: 'Kandang', icon: 'coop', title: 'Kandang & perangkat', lede: 'Data induk kandang, node ESP, sensor, dan aktuator yang terdaftar.' },
   { id: 'control', label: 'Kontrol', icon: 'power', title: 'Kontrol perangkat', lede: 'Nyalakan atau matikan valve air, lampu kandang, dan musik langsung dari panel admin.' },
@@ -240,6 +253,20 @@ function renderEnvironment() {
   const [tempTone, tempText] = TEMP_TONE[e.temperatureState] || TEMP_TONE.off;
   const [humTone, humText] = HUM_TONE[e.humidityState] || HUM_TONE.off;
 
+  // Riwayat hari terpilih: memberi konteks tren, bukan cuma satu angka.
+  const sel = getSelectedHistory(state);
+  const tail = sel.readings.slice(-14);
+  const tSeries = tail.map((r) => r.temperatureC);
+  const hSeries = tail.map((r) => r.humidityPercent);
+  const fSeries = tail.map((r) => r.feedLevelPercent);
+
+  // Bar skala: posisi pembacaan di dalam rentang nyaman, biar terbaca "seberapa
+  // dekat ke batas" tanpa harus membandingkan angka.
+  const scale = (value, min, max) => {
+    const pos = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
+    return `<div class="env-scale" role="img" aria-label="Posisi ${value} dalam rentang ${min} sampai ${max}"><i style="left:${pos}%"></i></div>`;
+  };
+
   return `<section class="card env-card rise" style="--i:4">
     ${head('Lingkungan kandang', 'Pembacaan sensor yang juga tampil di panel pengguna.', link('Atur ambang', '#/rules', 'rules'))}
     <div class="env-grid">
@@ -248,23 +275,40 @@ function renderEnvironment() {
           <span class="env-kicker">${icon('activity')}Suhu kandang</span>
           <div class="env-value"><b>${e.temperatureC}</b><small>°C</small></div>
           <div class="env-meta">${environmentPill(tempText, tempTone)}<span class="env-range">${e.temperatureRange}</span></div>
+          ${scale(e.temperatureC, 24, 32)}
         </div>
         <div class="env-divider" aria-hidden="true"></div>
         <div class="env-reading">
           <span class="env-kicker">${icon('water')}Kelembapan</span>
           <div class="env-value"><b>${e.humidityPercent}</b><small>%</small></div>
           <div class="env-meta">${environmentPill(humText, humTone)}<span class="env-range">${e.humidityRange}</span></div>
+          ${scale(e.humidityPercent, 55, 75)}
         </div>
       </div>
       <div class="env-side">
         <div class="env-feed">
           <span class="env-kicker">${icon('activity')}Pakan</span>
+          <div class="env-value env-value--sm"><b>${e.feedLevelPercent}</b><small>%</small></div>
           <div class="env-meta">${environmentPill(e.feedLabel, e.feedAvailable ? 'ok' : 'warn')}</div>
           <div class="env-meter" role="img" aria-label="Level pakan ${e.feedLevelPercent}%">
             <i style="width:${e.feedLevelPercent}%"></i>
           </div>
           <span class="env-range">Level ${e.feedLevelPercent}%</span>
         </div>
+      </div>
+    </div>
+    <div class="env-trends">
+      <div class="env-trend">
+        <span class="env-trend-label">Suhu 14 jam</span>
+        ${spark(tSeries, 'var(--orange)', 91)}
+      </div>
+      <div class="env-trend">
+        <span class="env-trend-label">RH 14 jam</span>
+        ${spark(hSeries, 'var(--cyan)', 92)}
+      </div>
+      <div class="env-trend">
+        <span class="env-trend-label">Pakan 14 jam</span>
+        ${spark(fSeries, 'var(--violet)', 93)}
       </div>
     </div>
   </section>`;
@@ -349,7 +393,10 @@ function renderDashboard() {
 
     <div class="kpi-grid">${kpiCards}</div>
 
-    ${renderEnvironment()}
+    <div class="duo-eq rise" style="--i:4">
+      ${calendarCard()}
+      ${renderEnvironment()}
+    </div>
 
     <div class="duo rise" style="--i:5">
       <section class="card">
@@ -358,6 +405,11 @@ function renderDashboard() {
       </section>
       <section class="card">
         ${head('Kesehatan perangkat', `${s.totalDevices} perangkat terdaftar.`)}
+        <div class="health-bar" role="img" aria-label="${s.online} online, ${s.warning} perlu cek, ${s.offline} offline">
+          <i class="is-ok" style="flex:${s.online || 0.0001}"></i>
+          <i class="is-warn" style="flex:${s.warning || 0.0001}"></i>
+          <i class="is-bad" style="flex:${s.offline || 0.0001}"></i>
+        </div>
         <div class="legend">
           <div class="legend-row"><i style="background:var(--ok-dot)"></i><span>Online</span><b>${s.online}</b></div>
           <div class="legend-row"><i style="background:var(--warn-dot)"></i><span>Perlu cek</span><b>${s.warning}</b></div>
@@ -389,6 +441,394 @@ function renderDashboard() {
           <div class="audit-stat"><b>${state.auditLog[0]?.time ?? '—'}</b><span>terakhir tercatat</span></div>
           <div class="audit-stat"><b>${state.auditLog.filter((e) => e.actor === 'Sistem').length}</b><span>oleh sistem</span></div>
         </div>
+      </div>
+    </section>
+  </div>`;
+}
+
+
+/* ---------- kalender sensor ---------- */
+
+const MONTH_NAMES = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+const DOW = ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'];
+
+function monthLabel(key) {
+  const [y, m] = key.split('-').map(Number);
+  return `${MONTH_NAMES[m - 1]} ${y}`;
+}
+
+/* ---------- status harian: ikon ekspresif per kondisi ---------- */
+
+/**
+ * Setiap hari dipetakan ke satu status yang punya ikon wajah sendiri,
+ * meniru pola kalender absensi: kondisi terbaca dari ekspresi, bukan cuma
+ * warna titik. Urutan prioritas dipilih agar masalah paling berat menang.
+ */
+const DAY_STATUS = {
+  ideal:  { label: 'Ideal',        tip: 'Semua sensor dalam rentang nyaman', tone: 'ok' },
+  panas:  { label: 'Panas',        tip: 'Suhu di atas ambang nyaman',        tone: 'warn' },
+  dingin: { label: 'Dingin',       tip: 'Suhu di bawah ambang nyaman',       tone: 'cool' },
+  lembap: { label: 'Lembap',       tip: 'Kelembapan di atas ambang',         tone: 'cool' },
+  kering: { label: 'Kering',       tip: 'Kelembapan di bawah rentang ideal', tone: 'warn' },
+  pakan:  { label: 'Pakan tipis',  tip: 'Level pakan perlu diisi',           tone: 'bad' },
+  kosong: { label: 'Tanpa data',   tip: 'Belum ada pembacaan',               tone: 'none' },
+};
+
+function dayStatus(rec) {
+  if (!rec) return 'kosong';
+  if (rec.fAvg < 35) return 'pakan';
+  if (rec.tAvg > 30) return 'panas';
+  if (rec.tAvg < 26) return 'dingin';
+  if (rec.hAvg > 72) return 'lembap';
+  if (rec.hAvg < 60) return 'kering';
+  return 'ideal';
+}
+
+/**
+ * Wajah status kalender.
+ *
+ * Satu sistem untuk ketujuh status supaya terasa satu keluarga:
+ *   • mata   — selalu 2 bentuk simetris, hanya kemiringan/bukaan yang beda
+ *   • mulut  — selalu satu lengkung, arah & kedalaman menyatakan sentimen
+ *   • aksen  — opsional, hanya untuk status yang butuh penanda fisik
+ *     (keringat = panas, tetes = lembap, garis = kering)
+ *
+ * Semua fitur memakai warna putih di atas lingkaran bergradasi, dengan
+ * stroke 2 agar tetap terbaca di 34px.
+ */
+function dayFace(status, size = 30, uid = '') {
+  // ID gradasi harus unik per instance — kalau tidak, sel ke-2 dst. memakai
+  // definisi milik sel pertama (atau ringkasan) dan warnanya bisa salah.
+  const gid = `g-${status}${uid ? '-' + uid : ''}`;
+
+  const S = 'stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round"';
+
+  // Mata: dua bentuk identik, dicerminkan. h=tinggi, tilt=kemiringan.
+  const eyes = (h, tilt = 0, w = 2.4) => {
+    const cy = 10.2;
+    const mk = (cx, dir) => `<path d="M${cx - w / 2} ${cy + tilt * dir}Q${cx} ${cy - h + tilt * dir} ${cx + w / 2} ${cy + tilt * dir}" ${S} stroke-width="1.9"/>`;
+    return mk(8.4, -1) + mk(15.6, 1);
+  };
+
+  // Mulut: satu lengkung. depth>0 = senyum, <0 = sedih, 0 = datar.
+  const mouth = (depth) => {
+    const y = 14.4;
+    return `<path d="M8.9 ${y}Q12 ${y + depth} 15.1 ${y}" ${S} stroke-width="1.9"/>`;
+  };
+
+  const face = {
+    // Ideal — mata tenang, senyum penuh, pipi merona
+    ideal: `${eyes(1.5)}${mouth(2.5)}
+      <circle cx="6.6" cy="12.6" r="1.35" fill="currentColor" opacity=".30"/>
+      <circle cx="17.4" cy="12.6" r="1.35" fill="currentColor" opacity=".30"/>`,
+
+    // Panas — mata menyipit (mata tertutup ke atas), mulut terbuka, keringat
+    panas: `${eyes(0.4, -0.9)}
+      <path d="M9.6 13.9q2.4 3.2 4.8 0q-2.4 -1 -4.8 0Z" fill="currentColor" opacity=".95"/>
+      <path d="M19 6.6c1.3 1.8 1.2 2.9.3 3.4-.9.4-1.7-.3-1.6-1.3.1-.8.7-1.4 1.3-2.1Z" fill="currentColor"/>`,
+
+    // Dingin — mata bulat terbuka (kaget kedinginan), mulut kecil membulat
+    dingin: `<circle cx="8.4" cy="10.1" r="1.5" fill="currentColor"/>
+      <circle cx="15.6" cy="10.1" r="1.5" fill="currentColor"/>
+      <ellipse cx="12" cy="15.1" rx="1.5" ry="1.9" fill="currentColor" opacity=".95"/>
+      <path d="M4.2 8.6 2.9 7.4M19.8 8.6l1.3-1.2" ${S} stroke-width="1.3" opacity=".55"/>`,
+
+    // Lembap — mata setengah (lelah), mulut bergelombang, tetes air
+    lembap: `${eyes(0.7)}
+      <path d="M9.2 14.6q1.4 1.5 2.8 0t2.8 0" ${S} stroke-width="1.8"/>
+      <path d="M18.9 6.2c1.2 1.7 1.1 2.7.2 3.2-.9.4-1.6-.3-1.5-1.2.1-.8.7-1.3 1.3-2Z" fill="currentColor"/>`,
+
+    // Kering — mata sipit tajam, mulut datar, garis retak di pipi
+    kering: `${eyes(0.35, 1.1)}
+      ${mouth(0)}
+      <path d="M6 15.6l1.1 1.1-1.1 1.1M18 15.6l-1.1 1.1 1.1 1.1" ${S} stroke-width="1.2" opacity=".55"/>`,
+
+    // Pakan tipis — mata sayu, mulut sedih, butiran pakan mengecil
+    pakan: `${eyes(1.2, 0.5)}
+      ${mouth(-2.2)}
+      <circle cx="12" cy="6" r=".85" fill="currentColor" opacity=".5"/>
+      <circle cx="9.4" cy="5.4" r=".6" fill="currentColor" opacity=".35"/>
+      <circle cx="14.6" cy="5.4" r=".6" fill="currentColor" opacity=".35"/>`,
+
+    // Kosong — mata garis putus (tidak aktif), mulut putus
+    kosong: `<path d="M7.2 10.4h2.4M14.4 10.4h2.4" ${S} stroke-width="1.9"
+        stroke-dasharray="1.5 1.7"/>
+      <path d="M9.4 14.8h5.2" ${S} stroke-width="1.8" stroke-dasharray="1.5 1.7"/>`,
+  };
+
+  // Gradasi per status: warna atas lebih terang, bawah lebih pekat.
+  // Warna dipilih agar tetap kontras di tema terang maupun gelap, dan agar
+  // pasangan yang mirip tetap bisa dibedakan tanpa membaca label:
+  // panas (oranye) vs kering (amber tua), dingin (biru) vs lembap (cyan).
+  const grad = {
+    ideal:  ['#4FCB74', '#248F4E'],
+    panas:  ['#FFA23A', '#DD6A05'],
+    dingin: ['#5BB6EE', '#1668A8'],
+    lembap: ['#6FD9E8', '#14909F'],
+    kering: ['#F0C24B', '#B98210'],
+    pakan:  ['#FF9A85', '#D94A30'],
+    kosong: ['#C3CFCA', '#8B9994'],
+  }[status] || ['#C3CFCA', '#8B9994'];
+
+  const base = `<circle cx="12" cy="12" r="10" fill="url(#${gid})"/>
+    <circle cx="12" cy="12" r="10" fill="none" stroke="rgba(0,0,0,.12)" stroke-width=".8"/>`;
+
+  return `<svg class="cal-face" viewBox="0 0 24 24" width="${size}" height="${size}"
+    aria-hidden="true">
+    <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="${grad[0]}"/>
+      <stop offset="100%" stop-color="${grad[1]}"/>
+    </linearGradient></defs>
+    ${base}
+    <g style="color:#FFFFFF">${face[status]}</g>
+  </svg>`;
+}
+
+function calendarCard(compact = false) {
+  const [year, month] = state.ui.historyMonth.split('-').map(Number);
+  // grid dimulai Senin: geser padding
+  const first = new Date(year, month - 1, 1);
+  const pad = (first.getDay() + 6) % 7;
+  const total = new Date(year, month, 0).getDate();
+  const byKey = new Map(state.sensorHistory.map((d) => [d.key, d]));
+
+  const cells = [];
+  for (let i = 0; i < pad; i += 1) cells.push('<span class="cal-cell is-empty"></span>');
+  for (let day = 1; day <= total; day += 1) {
+    const key = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const rec = byKey.get(key);
+    const on = state.ui.historyDate === key;
+    const status = dayStatus(rec);
+    const meta = DAY_STATUS[status];
+    const summary = rec
+      ? `${rec.tAvg} °C · ${rec.hAvg}% RH · pakan ${rec.fAvg}%`
+      : 'belum ada pembacaan';
+    cells.push(`<button class="cal-cell is-${status}${on ? ' is-on' : ''}" type="button"
+      data-action="pick-date" data-date="${key}"${on ? ' aria-current="date"' : ''}
+      aria-label="${day} ${MONTH_NAMES[month - 1]} ${year}, ${meta.label}. ${summary}"
+      ${rec ? '' : 'disabled'}>
+      <span class="cal-face-wrap">${dayFace(status, 30, `d${day}`)}</span>
+      <span class="cal-num">${day}</span>
+      <span class="cal-tip" role="tooltip">${meta.label} · ${summary}</span>
+    </button>`);
+  }
+
+  const sel = getSelectedHistory(state);
+  const selStatus = dayStatus(sel);
+  const selMeta = DAY_STATUS[selStatus];
+
+  // Hitung sebaran status bulan ini untuk ringkasan di bawah kalender.
+  const counts = Object.keys(DAY_STATUS).reduce((acc, k) => ({ ...acc, [k]: 0 }), {});
+  for (let day = 1; day <= total; day += 1) {
+    const key = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    counts[dayStatus(byKey.get(key))] += 1;
+  }
+  const summaryRows = Object.entries(DAY_STATUS)
+    .filter(([k]) => k !== 'kosong' && counts[k] > 0)
+    .map(([k, m]) => `<div class="cal-sum-row is-${k}">
+      <span class="cal-sum-face">${dayFace(k, 22, `s${k}`)}</span>
+      <span class="cal-sum-label">${m.label}</span>
+      <b class="cal-sum-count">${counts[k]}</b>
+    </div>`).join('');
+
+  return `<section class="card cal-card rise" style="--i:1">
+    ${head('Kalender sensor', 'Pilih tanggal untuk membuka catatan harian.', compact ? '' : link('Buka riwayat', '#/riwayat', 'riwayat'))}
+    <div class="cal">
+      <div class="cal-head">
+        <button class="cal-nav" type="button" data-action="cal-prev" aria-label="Bulan sebelumnya">${icon('chevron-l')}</button>
+        <strong>${monthLabel(state.ui.historyMonth)}</strong>
+        <button class="cal-nav" type="button" data-action="cal-next" aria-label="Bulan berikutnya">${icon('chevron-r')}</button>
+      </div>
+      <div class="cal-dow" aria-hidden="true">${DOW.map((d) => `<span>${d}</span>`).join('')}</div>
+      <div class="cal-grid">${cells.join('')}</div>
+    </div>
+    <div class="cal-summary">
+      <span class="cal-summary-title">Ringkasan bulan ini</span>
+      <div class="cal-sum-grid">${summaryRows}</div>
+    </div>
+    <div class="cal-picked is-${selStatus}">
+      <span class="cal-picked-icon">${dayFace(selStatus, 24, 'picked')}</span>
+      <div>
+        <strong>${sel.weekday}, ${sel.dateLabel}</strong>
+        <small>${selMeta.label} · ${sel.tAvg} °C · ${sel.hAvg}% RH · pakan ${sel.fAvg}%</small>
+      </div>
+      <a class="btn btn--sm" href="#/riwayat" data-page="riwayat">Lihat grafik${icon('arrow')}</a>
+    </div>
+  </section>`;
+}
+
+/* ---------- grafik garis SVG ---------- */
+
+function lineChart(series, labels, { unit = '', tone = 'var(--mint)', height = 190, id = 'c', floor = 1 } = {}) {
+  // skala mengikuti data agar variasi terlihat (dengan padding 12%)
+  const lo = Math.min(...series);
+  const hi = Math.max(...series);
+  const spanRaw = hi - lo || floor;
+  const pad = spanRaw * 0.12;
+  const min = Math.floor(lo - pad);
+  const max = Math.ceil(hi + pad);
+  const w = 640;
+  const h = height;
+  const padL = 42;
+  const padR = 12;
+  const padT = 14;
+  const padB = 26;
+  const innerW = w - padL - padR;
+  const innerH = h - padT - padB;
+
+  const span = max - min || 1;
+  const x = (i) => padL + (innerW * i) / Math.max(1, series.length - 1);
+  const y = (v) => padT + innerH - ((v - min) / span) * innerH;
+
+  const pts = series.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`);
+  const line = `M${pts.join(' L')}`;
+  const area = `${line} L${x(series.length - 1).toFixed(1)},${(padT + innerH).toFixed(1)} L${padL},${(padT + innerH).toFixed(1)} Z`;
+
+  const ticks = [0, 0.5, 1].map((f) => {
+    const v = min + span * f;
+    const yy = y(v).toFixed(1);
+    return `<line x1="${padL}" y1="${yy}" x2="${w - padR}" y2="${yy}" class="ch-grid"/>
+      <text x="${padL - 8}" y="${(Number(yy) + 4).toFixed(1)}" class="ch-tick" text-anchor="end">${v.toFixed(0)}${unit}</text>`;
+  }).join('');
+
+  const step = Math.ceil(labels.length / 6);
+  const xLabels = labels.map((l, i) => (i % step === 0
+    ? `<text x="${x(i).toFixed(1)}" y="${h - 6}" class="ch-tick" text-anchor="middle">${l}</text>`
+    : '')).join('');
+
+  // Titik data + area tangkap hover. Tiap titik punya "band" selebar jarak antar
+  // titik supaya kursor tak perlu tepat di bulatan kecil.
+  const bandW = innerW / Math.max(1, series.length - 1);
+  const hits = series.map((v, i) => {
+    const cx = x(i);
+    const bx = Math.max(padL, cx - bandW / 2);
+    const bw = Math.min(w - padR - bx, bandW);
+    return `<g class="ch-hit" tabindex="0" role="button"
+        aria-label="${labels[i] ?? i}: ${v}${unit}"
+        data-ch-index="${i}" data-ch-x="${cx.toFixed(1)}" data-ch-y="${y(v).toFixed(1)}"
+        data-ch-label="${labels[i] ?? i}" data-ch-value="${v}${unit}">
+        <rect x="${bx.toFixed(1)}" y="${padT}" width="${Math.max(1, bw).toFixed(1)}" height="${innerH}" fill="transparent"/>
+      </g>`;
+  }).join('');
+
+  const dots = series.map((v, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="2.6" class="ch-dot"/>`).join('');
+
+  return `<div class="chart-wrap" data-chart="${id}">
+    <svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Grafik ${id}">
+      <defs>
+        <linearGradient id="grad-${id}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${tone}" stop-opacity=".34"/>
+          <stop offset="100%" stop-color="${tone}" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      ${ticks}
+      <path d="${area}" fill="url(#grad-${id})"/>
+      <path d="${line}" fill="none" stroke="${tone}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      ${dots}
+      ${xLabels}
+      <line class="ch-cursor" x1="0" y1="${padT}" x2="0" y2="${padT + innerH}" />
+      <circle class="ch-focus" r="4.5" cx="0" cy="0" />
+      ${hits}
+    </svg>
+    <div class="ch-tip" aria-hidden="true">
+      <span class="ch-tip-time"></span>
+      <strong class="ch-tip-value"></strong>
+    </div>
+  </div>`;
+}
+
+/* ---------- halaman riwayat ---------- */
+
+function renderRiwayat() {
+  const sel = getSelectedHistory(state);
+  const labels = sel.readings.map((r) => r.time);
+
+  const stat = (label, value, sub, iconName, tone) => `<article class="stat-tile" style="--tone:${tone}">
+    <span class="stat-icon">${icon(iconName)}</span>
+    <span class="stat-label">${label}</span>
+    <b class="stat-value">${value}</b>
+    <span class="stat-sub">${sub}</span>
+  </article>`;
+
+  const rows = sel.readings.filter((_, i) => i % 3 === 0).map((r) => `<tr>
+    <td><span class="mono">${r.time}</span></td>
+    <td>${r.temperatureC} °C</td>
+    <td>${r.humidityPercent}%</td>
+    <td>${r.feedLevelPercent}%</td>
+    <td>${r.flags.length
+      ? `<span class="chip chip--warning">${r.flags[0]}</span>`
+      : '<span class="chip chip--ok">normal</span>'}</td>
+  </tr>`).join('');
+
+  return `<div class="stack">
+    <section class="hero rise" style="--i:0">
+      <div>
+        <span class="hero-eyebrow">${icon('calendar')}Catatan harian</span>
+        <h1 id="page-title" tabindex="-1">${sel.weekday}, ${sel.dateLabel}</h1>
+        <p class="hero-sub">${sel.readings.length} pembacaan sensor tercatat pada hari ini. Rata-rata suhu ${sel.tAvg} °C, kelembapan ${sel.hAvg}%, level pakan ${sel.fAvg}%.</p>
+        <div class="hero-stats">
+          <span class="hero-stat"><b>${sel.tMin}–${sel.tMax}</b> °C rentang suhu</span>
+          <span class="hero-stat"><b>${sel.hMin}–${sel.hMax}</b>% rentang RH</span>
+          <span class="hero-stat"><b>${sel.healthy ? 'Baik' : 'Perlu cek'}</b> kondisi harian</span>
+        </div>
+      </div>
+      <div class="hero-ring">${ring(sel.okCount, sel.badCount, 0)}</div>
+    </section>
+
+    <div class="stat-grid">
+      ${stat('Suhu rata-rata', `${sel.tAvg}<small>°C</small>`, `min ${sel.tMin} · maks ${sel.tMax}`, 'thermo', 'var(--orange)')}
+      ${stat('Kelembapan', `${sel.hAvg}<small>%</small>`, `min ${sel.hMin} · maks ${sel.hMax}`, 'drop', 'var(--cyan)')}
+      ${stat('Level pakan', `${sel.fAvg}<small>%</small>`, sel.fAvg < 35 ? 'Perlu pengisian' : 'Tersedia', 'activity', 'var(--mint)')}
+      ${stat('Pembacaan', `${sel.readings.length}<small>×</small>`, 'per hari, tiap jam', 'clock', 'var(--violet)')}
+    </div>
+
+    <div class="riwayat-grid">
+      <section class="card rise" style="--i:2">
+        ${head('Suhu kandang', `Rata-rata ${sel.tAvg} °C sepanjang hari.`)}
+        ${lineChart(sel.temperature, labels, { unit: '°', tone: 'var(--orange)', id: 'temp' })}
+      </section>
+      <section class="card rise" style="--i:3">
+        ${head('Kelembapan', `Rata-rata ${sel.hAvg}% sepanjang hari.`)}
+        ${lineChart(sel.humidity, labels, { unit: '%', tone: 'var(--cyan)', id: 'hum' })}
+      </section>
+    </div>
+
+    <section class="card rise" style="--i:4">
+      ${head('Level pakan', `Rata-rata ${sel.fAvg}% — ${sel.fAvg < 35 ? 'perlu pengisian' : 'stok aman'}.`)}
+      ${lineChart(sel.feed, labels, { unit: '%', tone: 'var(--mint)', id: 'feed' })}
+    </section>
+
+    <div class="riwayat-grid">
+      <section class="card rise" style="--i:5">
+        ${head('Catatan hari ini', `${sel.events.length} kejadian tercatat.`)}
+        <div class="event-list">
+          ${sel.events.map((e) => `<div class="event is-${e.level}">
+            <span class="event-dot">${icon(e.level === 'info' ? 'info' : 'warn')}</span>
+            <span>${e.text}</span>
+          </div>`).join('')}
+        </div>
+      </section>
+      <section class="card rise" style="--i:6">
+        ${head('Pilih tanggal lain', 'Klik tanggal untuk memuat catatan harinya.', link('Dashboard', '#/dashboard', 'dashboard'))}
+        <div class="cal cal--mini">
+          <div class="cal-head">
+            <button class="cal-nav" type="button" data-action="cal-prev" aria-label="Bulan sebelumnya">${icon('chevron-l')}</button>
+            <strong>${monthLabel(state.ui.historyMonth)}</strong>
+            <button class="cal-nav" type="button" data-action="cal-next" aria-label="Bulan berikutnya">${icon('chevron-r')}</button>
+          </div>
+          <div class="cal-dow" aria-hidden="true">${DOW.map((d) => `<span>${d}</span>`).join('')}</div>
+          <div class="cal-grid">${calendarCard(true).match(/<div class="cal-grid">([\s\S]*?)<\/div>/)?.[1] ?? ''}</div>
+        </div>
+      </section>
+    </div>
+
+    <section class="card rise" style="--i:7">
+      ${head('Log pembacaan sensor', 'Cuplikan tiap tiga jam pada tanggal ini.')}
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr><th>Waktu</th><th>Suhu</th><th>Kelembapan</th><th>Pakan</th><th>Status</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
       </div>
     </section>
   </div>`;
@@ -765,7 +1205,7 @@ function renderSettings() {
 /* ---------- shell ---------- */
 
 const VIEWS = {
-  dashboard: renderDashboard, users: renderUsers, coops: renderCoops, control: renderControl,
+  dashboard: renderDashboard, riwayat: renderRiwayat, users: renderUsers, coops: renderCoops, control: renderControl,
   notifications: renderNotifications, rules: renderRules, cameras: renderCameras,
   logs: renderLogs, settings: renderSettings,
 };
@@ -827,7 +1267,7 @@ function renderApp() {
       </header>
 
       <main class="canvas" id="main" tabindex="-1">
-        ${id === 'dashboard' ? '' : `<div class="page-head rise" style="--i:0">
+        ${id === 'dashboard' || id === 'riwayat' ? '' : `<div class="page-head rise" style="--i:0">
           <div><h1 id="page-title" tabindex="-1">${page.title}</h1><p>${page.lede}</p></div>
         </div>`}
         ${VIEWS[id]()}
@@ -967,6 +1407,15 @@ app.addEventListener('click', (e) => {
   const rf = t.closest('[data-action="user-role"]');
   if (rf) { act(() => setUserRoleFilter(state, rf.dataset.role)); return; }
 
+  const pd = t.closest('[data-action="pick-date"]');
+  if (pd) {
+    act(() => selectHistoryDate(state, pd.dataset.date));
+    if (cur() !== 'riwayat') window.location.hash = '#/riwayat';
+    return;
+  }
+  if (t.closest('[data-action="cal-prev"]')) { act(() => shiftHistoryMonth(state, -1)); return; }
+  if (t.closest('[data-action="cal-next"]')) { act(() => shiftHistoryMonth(state, 1)); return; }
+
   const aa = t.closest('[data-action="ack-alert"]');
   if (aa) { act(() => acknowledgeAlert(state, aa.dataset.alertId), 'Alert ditandai dibaca.'); return; }
 
@@ -1104,3 +1553,91 @@ window.addEventListener('hashchange', () => {
 });
 
 renderApp();
+
+/* ---------- hover grafik: pindahkan crosshair + tooltip ---------- */
+
+/**
+ * Menyorot satu titik data pada grafik garis.
+ *
+ * Crosshair dan titik fokus digambar di dalam SVG memakai koordinat viewBox,
+ * sedangkan tooltip HTML diposisikan dalam piksel. Karena SVG memakai
+ * `viewBox` dengan skala responsif, koordinat harus dikonversi lewat
+ * `getBoundingClientRect` — kalau memakai angka viewBox langsung, tooltip
+ * akan meleset di layar sempit.
+ */
+function highlightPoint(wrap, hit) {
+  const svg = wrap.querySelector('svg');
+  const tip = wrap.querySelector('.ch-tip');
+  if (!svg || !tip || !hit) return;
+
+  const vbW = svg.viewBox.baseVal.width || 640;
+  const box = svg.getBoundingClientRect();
+  const cx = Number(hit.dataset.chX);
+  const cy = Number(hit.dataset.chY);
+  const scale = box.width / vbW;
+
+  const cursor = svg.querySelector('.ch-cursor');
+  const focus = svg.querySelector('.ch-focus');
+  if (cursor) { cursor.setAttribute('x1', cx); cursor.setAttribute('x2', cx); }
+  if (focus) { focus.setAttribute('cx', cx); focus.setAttribute('cy', cy); }
+
+  tip.querySelector('.ch-tip-time').textContent = hit.dataset.chLabel ?? '';
+  tip.querySelector('.ch-tip-value').textContent = hit.dataset.chValue ?? '';
+
+  // Batasi posisi agar tooltip tidak keluar kartu di titik paling tepi.
+  const tipW = tip.offsetWidth;
+  const rawX = cx * scale;
+  const clampedX = Math.min(Math.max(rawX, tipW / 2 + 2), box.width - tipW / 2 - 2);
+  tip.style.left = `${clampedX}px`;
+  tip.style.top = `${cy * scale}px`;
+
+  wrap.classList.add('is-hover');
+}
+
+function clearHighlight(wrap) {
+  wrap.classList.remove('is-hover');
+}
+
+// `pointerover` mencakup mouse dan sentuhan, jadi satu handler cukup.
+app.addEventListener('pointerover', (e) => {
+  const hit = e.target.closest?.('.ch-hit');
+  if (!hit) return;
+  const wrap = hit.closest('.chart-wrap');
+  if (wrap) highlightPoint(wrap, hit);
+});
+
+app.addEventListener('pointerout', (e) => {
+  const hit = e.target.closest?.('.ch-hit');
+  if (!hit) return;
+  // Abaikan perpindahan antar titik di grafik yang sama.
+  const to = e.relatedTarget?.closest?.('.ch-hit');
+  if (to && to.parentElement === hit.parentElement) return;
+  const wrap = hit.closest('.chart-wrap');
+  if (wrap) clearHighlight(wrap);
+});
+
+// Navigasi keyboard: Tab masuk ke grafik, panah kiri/kanan berpindah titik.
+app.addEventListener('focusin', (e) => {
+  const hit = e.target.closest?.('.ch-hit');
+  if (!hit) return;
+  const wrap = hit.closest('.chart-wrap');
+  if (wrap) highlightPoint(wrap, hit);
+});
+
+app.addEventListener('focusout', (e) => {
+  const hit = e.target.closest?.('.ch-hit');
+  if (!hit) return;
+  const wrap = hit.closest('.chart-wrap');
+  if (wrap) clearHighlight(wrap);
+});
+
+app.addEventListener('keydown', (e) => {
+  const hit = e.target.closest?.('.ch-hit');
+  if (!hit) return;
+  const delta = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+  if (!delta) return;
+  e.preventDefault();
+  const all = [...hit.parentElement.querySelectorAll('.ch-hit')];
+  const next = all[all.indexOf(hit) + delta];
+  if (next) next.focus();
+});

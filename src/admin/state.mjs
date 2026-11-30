@@ -1,4 +1,4 @@
-const ADMIN_PAGES = new Set(['dashboard', 'users', 'coops', 'control', 'notifications', 'rules', 'cameras', 'logs', 'settings']);
+const ADMIN_PAGES = new Set(['dashboard', 'riwayat', 'users', 'coops', 'control', 'notifications', 'rules', 'cameras', 'logs', 'settings']);
 const ROLES = new Set(['admin', 'pengguna']);
 const DEVICE_STATES = new Set(['online', 'offline', 'warning']);
 
@@ -58,6 +58,149 @@ const SEED_AUDIT = [
   { id: 'au-4', actor: 'Sistem', action: 'Mencatat alert kritis', target: 'Kamera YOLO Atas', time: '08:12', simulated: true },
 ];
 
+
+/* ---------- riwayat sensor ---------- */
+
+/* Deret deterministik: nilai harian stabil untuk tanggal yang sama. */
+function seededSeries(dayIndex, base, spread, points = 24) {
+  const out = [];
+  for (let i = 0; i < points; i += 1) {
+    const wave = Math.sin((dayIndex * 1.7 + i * 0.55)) * spread;
+    const drift = Math.cos((dayIndex * 0.9 + i * 0.28)) * spread * 0.45;
+    out.push(Number((base + wave + drift).toFixed(1)));
+  }
+  return out;
+}
+
+const HISTORY_DAYS = 35;
+
+export function buildSensorHistory(reference = new Date()) {
+  const days = [];
+  for (let offset = HISTORY_DAYS - 1; offset >= 0; offset -= 1) {
+    const date = new Date(reference);
+    date.setDate(date.getDate() - offset);
+    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+    const idx = offset;
+
+    // sebagian hari sengaja dibuat menyimpang agar kalender punya variasi nyata
+    // Sebagian hari sengaja dibuat menyimpang agar kalender punya variasi
+    // nyata. Modulus dipilih yang tidak membagi 7 supaya anomali tidak selalu
+    // jatuh di hari yang sama tiap minggu (dulu "panas" selalu hari Jumat).
+    const hot = idx % 5 === 2 || idx % 17 === 11;
+    const humid = idx % 9 === 4;
+    const lowFeed = idx % 13 === 8;
+
+    const temperature = seededSeries(idx, hot ? 30.6 : 28.2, hot ? 2.4 : 2.0);
+    const humidity = seededSeries(idx, humid ? 74 : 67, humid ? 5.5 : 6).map((v) => Math.round(v));
+    // pakan menipis hanya di paruh akhir hari, bukan sepanjang hari
+    const feed = seededSeries(idx, 62, 16).map((v, i) => {
+      const base = Math.max(4, Math.min(100, Math.round(v)));
+      if (!lowFeed) return base;
+      return i > 14 ? Math.max(8, Math.round(base * 0.42)) : base;
+    });
+
+    const avg = (arr) => Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(1));
+    const tAvg = avg(temperature);
+    const hAvg = avg(humidity);
+    const fAvg = avg(feed);
+
+    const readings = temperature.map((t, i) => ({
+      time: `${String(i).padStart(2, '0')}:00`,
+      temperatureC: t,
+      humidityPercent: humidity[i],
+      feedLevelPercent: feed[i],
+    }));
+
+    // pembacaan per jam yang menyimpang dari ambang
+    const flags = readings.map((r) => {
+      const bad = [];
+      if (r.temperatureC > 30) bad.push('suhu tinggi');
+      if (r.temperatureC < 26) bad.push('suhu rendah');
+      if (r.humidityPercent > 72) bad.push('lembap tinggi');
+      if (r.humidityPercent < 60) bad.push('lembap rendah');
+      if (r.feedLevelPercent < 35) bad.push('pakan menipis');
+      return bad;
+    });
+    readings.forEach((r, i) => { r.flags = flags[i]; });
+    const okCount = flags.filter((f) => f.length === 0).length;
+
+
+
+    const events = [];
+    if (tAvg > 30) events.push({ level: 'peringatan', text: `Suhu rata-rata ${tAvg} °C di atas ambang nyaman` });
+    if (tAvg < 26) events.push({ level: 'info', text: `Suhu rata-rata ${tAvg} °C cenderung dingin` });
+    if (hAvg > 72) events.push({ level: 'peringatan', text: `Kelembapan rata-rata ${hAvg}% di atas ambang nyaman (72%)` });
+    if (hAvg < 60) events.push({ level: 'info', text: `Kelembapan rata-rata ${hAvg}% di bawah rentang ideal (60%)` });
+    if (fAvg < 35) events.push({ level: 'kritis', text: `Level pakan rata-rata ${fAvg}% — perlu pengisian` });
+    if (!events.length) events.push({ level: 'info', text: 'Semua pembacaan dalam batas normal' });
+
+    days.push({
+      key,
+      dayIndex: idx,
+      dateLabel: date.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' }),
+      weekday: date.toLocaleDateString('id-ID', { weekday: 'long' }),
+      temperature,
+      humidity,
+      feed,
+      readings,
+      tAvg,
+      hAvg,
+      fAvg,
+      tMin: Math.min(...temperature),
+      tMax: Math.max(...temperature),
+      hMin: Math.min(...humidity),
+      hMax: Math.max(...humidity),
+      events,
+      healthy: tAvg <= 30 && tAvg >= 26 && hAvg <= 72 && hAvg >= 60 && fAvg >= 35,
+      okCount,
+      badCount: readings.length - okCount,
+      okCount,
+      badCount: readings.length - okCount,
+    });
+  }
+  return days;
+}
+
+export function selectHistoryDate(state, key) {
+  const exists = state.sensorHistory.some((d) => d.key === key);
+  if (!exists) return state;
+  return { ...state, ui: { ...state.ui, historyDate: key } };
+}
+
+export function getSelectedHistory(state) {
+  return state.sensorHistory.find((d) => d.key === state.ui.historyDate) ?? state.sensorHistory[state.sensorHistory.length - 1];
+}
+
+export function historyMonthGrid(state, year, month) {
+  const first = new Date(year, month, 1);
+  // minggu dimulai Senin agar sama dengan tampilan kalender
+  const startPad = (first.getDay() + 6) % 7;
+  const total = new Date(year, month + 1, 0).getDate();
+  const byKey = new Map(state.sensorHistory.map((d) => [d.key, d]));
+
+  const cells = [];
+  for (let i = 0; i < startPad; i += 1) cells.push({ empty: true, id: `pad-${i}` });
+  for (let day = 1; day <= total; day += 1) {
+    const key = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const record = byKey.get(key) ?? null;
+    cells.push({ day, key, record, empty: false, selected: state.ui.historyDate === key });
+  }
+  // lengkapi baris terakhir agar grid selalu kelipatan 7
+  while (cells.length % 7 !== 0) cells.push({ empty: true, id: `tail-${cells.length}` });
+  return cells;
+}
+
+export function shiftHistoryMonth(state, delta) {
+  const [y, m] = state.ui.historyMonth.split('-').map(Number);
+  const next = new Date(y, m - 1 + delta, 1);
+  const key = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}`;
+  return { ...state, ui: { ...state.ui, historyMonth: key } };
+}
+
+export function setHistoryMonth(state, key) {
+  return { ...state, ui: { ...state.ui, historyMonth: key } };
+}
+
 export function createAdminState() {
   return {
     mode: 'simulation',
@@ -78,13 +221,21 @@ export function createAdminState() {
       lighting: { enabled: true, onTime: '17:00', offTime: '22:00' },
       music: { enabled: false, onTime: '06:00', offTime: '09:00' },
     },
-    ui: { userSearch: '', userRole: 'all', coopFilter: 'all', modal: null },
+    ui: {
+      userSearch: '',
+      userRole: 'all',
+      coopFilter: 'all',
+      modal: null,
+      historyDate: buildSensorHistory()[buildSensorHistory().length - 1].key,
+      historyMonth: (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; })(),
+    },
     actuators: {
       waterValve: { on: false, flowLpm: 0 },
       lighting: { on: false, mode: 'red-and-warm-white' },
       music: { on: false, track: 'Klasik', volume: 45 },
     },
     notifications: SEED_NOTIFICATIONS.map((item) => ({ ...item })),
+    sensorHistory: buildSensorHistory(),
     theme: 'aurora',
     themePreference: 'manual',
     nextUserId: 5,

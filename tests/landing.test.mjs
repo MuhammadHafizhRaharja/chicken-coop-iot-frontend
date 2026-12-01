@@ -37,7 +37,9 @@ function contrast(a, b) {
 }
 
 test('landing page ada dan memuat logo Smart Poultry', async () => {
-  const html = await read('landing.html');
+  // Markup landing dipindah dari landing.html ke src/landing-markup.mjs,
+  // jadi test membaca keduanya: kerangka + markup.
+  const html = (await read('landing.html')) + (await read('src/landing-markup.mjs'));
 
   assert.match(html, /<title>Smart Poultry/);
   assert.match(html, /logo-smart-poultry-mark-256\.png/);
@@ -114,7 +116,8 @@ test('landing punya kontras teks yang memadai di kanvas gelap', async () => {
 });
 
 test('landing mengarahkan ke halaman login dan pendaftaran', async () => {
-  const html = await read('landing.html');
+  // Tautan CTA ada di markup, bukan di kerangka landing.html.
+  const html = await read('src/landing-markup.mjs');
   assert.match(html, /href="\.\/index\.html#\/login"/);
   assert.match(html, /href="\.\/index\.html#\/signup"/);
   assert.match(html, /href="\.\/admin\.html"/);

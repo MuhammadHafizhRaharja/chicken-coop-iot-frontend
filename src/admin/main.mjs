@@ -2,6 +2,7 @@ import {
   acknowledgeAlert,
   addUser,
   allActuatorsOff,
+  buildWeeklyTrend,
   closeModal,
   countActiveActuators,
   createAdminState,
@@ -36,7 +37,7 @@ import {
   toggleUserActive,
   unreadNotificationCount,
   updateUser,
-} from './state.mjs?v=20261223';
+} from './state.mjs?v=20261233';
 
 const app = document.querySelector('#app');
 const liveAnnouncer = document.querySelector('#live-announcer');
@@ -316,6 +317,62 @@ function renderEnvironment() {
 
 /* ---------- dashboard ---------- */
 
+/* ---------- tren mingguan (bar chart dashboard) ---------- */
+
+function renderWeeklyTrend() {
+  const week = buildWeeklyTrend(state);
+  const labels = week.map((d) => d.label);
+  const temps = week.map((d) => d.tAvg);
+  const feed = week.map((d) => d.fAvg);
+  const rule = state.rules;
+
+  const avg = (arr) => Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(1));
+  const hotDays = week.filter((d) => d.tAvg > rule.temperature.max).length;
+  const lowFeedDays = week.filter((d) => d.fAvg < 35).length;
+  const healthyDays = week.filter((d) => d.healthy).length;
+
+  return `<section class="card rise" style="--i:4">
+    ${head('Tren tujuh hari', `Rata-rata harian dari ${week.length} hari terakhir. ${healthyDays} hari dalam batas.`)}
+    <div class="stat-grid stat-grid--3">
+      <div class="stat-tile" style="--tone:var(--orange)">
+        <span class="stat-icon">${icon('thermo')}</span>
+        <span class="stat-label">Suhu rata-rata</span>
+        <b class="stat-value">${avg(temps)}<small>°C</small></b>
+        <span class="stat-sub">${hotDays ? `${hotDays} hari di atas ${rule.temperature.max} °C` : 'Semua hari dalam ambang'}</span>
+      </div>
+      <div class="stat-tile" style="--tone:var(--mint)">
+        <span class="stat-icon">${icon('activity')}</span>
+        <span class="stat-label">Level pakan</span>
+        <b class="stat-value">${avg(feed)}<small>%</small></b>
+        <span class="stat-sub">${lowFeedDays ? `${lowFeedDays} hari menipis` : 'Stok aman sepekan'}</span>
+      </div>
+      <div class="stat-tile" style="--tone:var(--violet)">
+        <span class="stat-icon">${icon('check')}</span>
+        <span class="stat-label">Hari sehat</span>
+        <b class="stat-value">${healthyDays}<small>/${week.length}</small></b>
+        <span class="stat-sub">Suhu, RH, dan pakan dalam batas</span>
+      </div>
+    </div>
+    <div class="riwayat-grid" style="margin-top:14px">
+      <div>
+        <span class="chart-caption">Suhu rata-rata harian</span>
+        ${barChart(temps, labels, {
+          unit: '°', tone: 'var(--orange)', id: 'week-temp', height: 170,
+          threshold: rule.temperature.max,
+          statusOf: (v) => (v > rule.temperature.max || v < rule.temperature.min ? 'warn' : 'ok'),
+        })}
+      </div>
+      <div>
+        <span class="chart-caption">Level pakan harian</span>
+        ${barChart(feed, labels, {
+          unit: '%', tone: 'var(--mint)', id: 'week-feed', base: 0, height: 170,
+          statusOf: (v) => (v < 35 ? 'warn' : 'ok'),
+        })}
+      </div>
+    </div>
+  </section>`;
+}
+
 function renderDashboard() {
   const s = summarize(state);
   const open = state.alerts.filter((a) => !a.acknowledged);
@@ -397,6 +454,8 @@ function renderDashboard() {
       ${calendarCard()}
       ${renderEnvironment()}
     </div>
+
+    ${renderWeeklyTrend()}
 
     <div class="duo rise" style="--i:5">
       <section class="card">
@@ -737,6 +796,120 @@ function lineChart(series, labels, { unit = '', tone = 'var(--mint)', height = 1
   </div>`;
 }
 
+/* ---------- grafik batang SVG ---------- */
+
+/**
+ * Grafik batang untuk perbandingan antar periode (per jam / per hari).
+ *
+ * Berbeda dari `lineChart` yang menonjolkan bentuk tren, batang menonjolkan
+ * *besaran* tiap periode — jadi lebih mudah menjawab "jam berapa paling panas".
+ *
+ * `base` adalah garis dasar batang. `null` (default) berarti **adaptif**: garis
+ * dasar diletakkan sedikit di bawah nilai terendah. Ini penting — kalau suhu
+ * 28–30 °C digambar dari nol, semua batang nyaris sama tinggi dan variasi
+ * harian hilang. Karena itu grafik memberi catatan "skala tidak dari nol" dan
+ * setiap tick tetap berlabel angka asli, supaya tidak menyesatkan.
+ *
+ * Beri `base: 0` untuk besaran yang memang bermakna dari nol (mis. level pakan %).
+ *
+ * `statusOf` opsional: mengembalikan 'ok' | 'warn' untuk mewarnai batang yang
+ * keluar ambang, sehingga pelanggaran langsung terlihat tanpa membaca sumbu.
+ *
+ * `threshold` opsional: nilai ambang yang digambar sebagai garis putus-putus.
+ */
+function barChart(series, labels, { unit = '', tone = 'var(--mint)', height = 190, id = 'b', base = null, statusOf = null, threshold = null } = {}) {
+  const hi = Math.max(...series);
+  const lo = Math.min(...series);
+  const pad = Math.max(1, (hi - lo) * 0.15);
+  const top = Math.ceil(hi + pad);
+  // adaptif: mulai sedikit di bawah data supaya variasi terlihat
+  const auto = base === null || base === undefined;
+  const bottom = auto ? Math.floor(lo - pad) : Math.min(base, Math.floor(lo - pad));
+
+  const w = 640;
+  const h = height;
+  const padL = 42;
+  const padR = 12;
+  const padT = 14;
+  const padB = 26;
+  const innerW = w - padL - padR;
+  const innerH = h - padT - padB;
+  const span = top - bottom || 1;
+
+  const bandW = innerW / Math.max(1, series.length);
+  const barW = Math.max(3, bandW * 0.58);
+  const x = (i) => padL + bandW * i + bandW / 2;
+  const y = (v) => padT + innerH - ((v - bottom) / span) * innerH;
+  const zero = padT + innerH;
+
+  const ticks = [0, 0.5, 1].map((f) => {
+    const v = bottom + span * f;
+    const yy = y(v).toFixed(1);
+    return `<line x1="${padL}" y1="${yy}" x2="${w - padR}" y2="${yy}" class="ch-grid"/>
+      <text x="${padL - 8}" y="${(Number(yy) + 4).toFixed(1)}" class="ch-tick" text-anchor="end">${v.toFixed(0)}${unit}</text>`;
+  }).join('');
+
+  const bars = series.map((v, i) => {
+    const bx = (x(i) - barW / 2).toFixed(1);
+    const by = y(v);
+    const bh = Math.max(1, zero - by);
+    const state = statusOf ? statusOf(v) : 'ok';
+    return `<rect class="ch-bar is-${state}" x="${bx}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}"
+      height="${bh.toFixed(1)}" rx="${Math.min(4, barW / 3).toFixed(1)}" fill="${state === 'warn' ? 'var(--warn-dot)' : tone}">
+      <animate attributeName="height" from="0" to="${bh.toFixed(1)}" dur="520ms" fill="freeze"
+        calcMode="spline" keySplines="0.32 0.72 0 1" keyTimes="0;1"/>
+      <animate attributeName="y" from="${zero.toFixed(1)}" to="${by.toFixed(1)}" dur="520ms" fill="freeze"
+        calcMode="spline" keySplines="0.32 0.72 0 1" keyTimes="0;1"/>
+    </rect>`;
+  }).join('');
+
+  // Jumlah label sumbu-x dibatasi: 24 batang pada layar 390px hanya menyisakan
+  // ~7px per label, jadi 8 label pasti bertumpuk. `maxTicks` menjaga jarak.
+  const maxTicks = series.length > 16 ? 5 : 8;
+  const step = Math.max(1, Math.ceil(labels.length / maxTicks));
+  const xLabels = labels.map((l, i) => (i % step === 0
+    ? `<text x="${x(i).toFixed(1)}" y="${h - 6}" class="ch-tick" text-anchor="middle">${l}</text>`
+    : '')).join('');
+
+  // Garis ambang: hanya digambar kalau nilainya masuk rentang gambar.
+  const thLine = threshold !== null && threshold >= bottom && threshold <= top
+    ? `<line class="ch-threshold" x1="${padL}" y1="${y(threshold).toFixed(1)}" x2="${w - padR}" y2="${y(threshold).toFixed(1)}"/>
+       <text class="ch-threshold-label" x="${w - padR}" y="${(y(threshold) - 4).toFixed(1)}" text-anchor="end">ambang ${threshold}${unit}</text>`
+    : '';
+
+  const hits = series.map((v, i) => {
+    const bx = Math.max(padL, padL + bandW * i);
+    return `<g class="ch-hit" tabindex="0" role="button"
+        aria-label="${labels[i] ?? i}: ${v}${unit}"
+        data-ch-index="${i}" data-ch-x="${x(i).toFixed(1)}" data-ch-y="${y(v).toFixed(1)}"
+        data-ch-label="${labels[i] ?? i}" data-ch-value="${v}${unit}">
+        <rect x="${bx.toFixed(1)}" y="${padT}" width="${bandW.toFixed(1)}" height="${innerH}" fill="transparent"/>
+      </g>`;
+  }).join('');
+
+  // Catatan kejujuran skala: batang tidak dari nol, jadi tinggi bukan perbandingan rasio.
+  const scaleNote = auto
+    ? `<span class="chart-scale-note">Skala ${bottom}–${top}${unit}, bukan dari nol</span>`
+    : '';
+
+  return `<div class="chart-wrap" data-chart="${id}">
+    <svg class="chart chart--bar" viewBox="0 0 ${w} ${h}" role="img" aria-label="Grafik batang ${id}">
+      ${ticks}
+      <line x1="${padL}" y1="${zero.toFixed(1)}" x2="${w - padR}" y2="${zero.toFixed(1)}" class="ch-base"/>
+      ${thLine}
+      ${bars}
+      ${xLabels}
+      <circle class="ch-focus" r="4.5" cx="0" cy="0" />
+      ${hits}
+    </svg>
+    <div class="ch-tip" aria-hidden="true">
+      <span class="ch-tip-time"></span>
+      <strong class="ch-tip-value"></strong>
+    </div>
+    ${scaleNote}
+  </div>`;
+}
+
 /* ---------- halaman riwayat ---------- */
 
 function renderRiwayat() {
@@ -798,8 +971,21 @@ function renderRiwayat() {
       ${lineChart(sel.feed, labels, { unit: '%', tone: 'var(--mint)', id: 'feed' })}
     </section>
 
+    <section class="card rise" style="--i:5">
+      ${head('Suhu per jam', 'Batang yang keluar ambang ditandai warna peringatan.')}
+      ${barChart(sel.temperature, labels, {
+        unit: '°', tone: 'var(--violet)', id: 'temp-bar',
+        threshold: state.rules.temperature.max,
+        statusOf: (v) => (v > state.rules.temperature.max || v < state.rules.temperature.min ? 'warn' : 'ok'),
+      })}
+      <div class="chart-legend">
+        <span class="chart-legend-item"><i class="is-ok"></i>Dalam ambang ${state.rules.temperature.min}–${state.rules.temperature.max} °C</span>
+        <span class="chart-legend-item"><i class="is-warn"></i>Keluar ambang</span>
+      </div>
+    </section>
+
     <div class="riwayat-grid">
-      <section class="card rise" style="--i:5">
+      <section class="card rise" style="--i:6">
         ${head('Catatan hari ini', `${sel.events.length} kejadian tercatat.`)}
         <div class="event-list">
           ${sel.events.map((e) => `<div class="event is-${e.level}">
@@ -808,7 +994,7 @@ function renderRiwayat() {
           </div>`).join('')}
         </div>
       </section>
-      <section class="card rise" style="--i:6">
+      <section class="card rise" style="--i:7">
         ${head('Pilih tanggal lain', 'Klik tanggal untuk memuat catatan harinya.', link('Dashboard', '#/dashboard', 'dashboard'))}
         <div class="cal cal--mini">
           <div class="cal-head">
@@ -822,7 +1008,7 @@ function renderRiwayat() {
       </section>
     </div>
 
-    <section class="card rise" style="--i:7">
+    <section class="card rise" style="--i:8">
       ${head('Log pembacaan sensor', 'Cuplikan tiap tiga jam pada tanggal ini.')}
       <div class="table-wrap">
         <table class="table">
@@ -1584,6 +1770,17 @@ function highlightPoint(wrap, hit) {
   tip.querySelector('.ch-tip-time').textContent = hit.dataset.chLabel ?? '';
   tip.querySelector('.ch-tip-value').textContent = hit.dataset.chValue ?? '';
 
+  // Grafik batang: sorot batang yang cocok, redupkan sisanya. Batang berada
+  // sebelum .ch-hit di DOM sehingga tidak bisa ditarget lewat CSS sibling.
+  const bars = svg.querySelectorAll('.ch-bar');
+  if (bars.length) {
+    const idx = Number(hit.dataset.chIndex);
+    bars.forEach((bar, i) => {
+      bar.classList.toggle('is-active', i === idx);
+      bar.classList.toggle('is-dim', i !== idx);
+    });
+  }
+
   // Batasi posisi agar tooltip tidak keluar kartu di titik paling tepi.
   const tipW = tip.offsetWidth;
   const rawX = cx * scale;
@@ -1596,6 +1793,9 @@ function highlightPoint(wrap, hit) {
 
 function clearHighlight(wrap) {
   wrap.classList.remove('is-hover');
+  wrap.querySelectorAll('.ch-bar.is-active, .ch-bar.is-dim').forEach((bar) => {
+    bar.classList.remove('is-active', 'is-dim');
+  });
 }
 
 // `pointerover` mencakup mouse dan sentuhan, jadi satu handler cukup.

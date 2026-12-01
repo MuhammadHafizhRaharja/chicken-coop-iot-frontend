@@ -171,6 +171,28 @@ export function getSelectedHistory(state) {
   return state.sensorHistory.find((d) => d.key === state.ui.historyDate) ?? state.sensorHistory[state.sensorHistory.length - 1];
 }
 
+/**
+ * Ringkasan 7 hari terakhir untuk grafik batang di dashboard.
+ *
+ * Mengambil hari terakhir yang tersedia lalu mundur 7 hari, sehingga grafik
+ * selalu punya data walau `sensorHistory` diperpendek. Label memakai nama hari
+ * singkat karena sumbu-x grafik batang sempit.
+ */
+export function buildWeeklyTrend(state, days = 7) {
+  const slice = state.sensorHistory.slice(-days);
+  return slice.map((day) => ({
+    key: day.key,
+    label: day.weekday.slice(0, 3),
+    dateLabel: day.dateLabel,
+    tAvg: day.tAvg,
+    hAvg: day.hAvg,
+    fAvg: day.fAvg,
+    okCount: day.okCount,
+    badCount: day.badCount,
+    healthy: day.healthy,
+  }));
+}
+
 export function historyMonthGrid(state, year, month) {
   const first = new Date(year, month, 1);
   // minggu dimulai Senin agar sama dengan tampilan kalender

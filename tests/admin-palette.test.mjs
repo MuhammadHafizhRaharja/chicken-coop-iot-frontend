@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import {
   buildSensorHistory,
+  buildWeeklyTrend,
   createAdminState,
   getEnvironmentModel,
   getSelectedHistory,
@@ -203,4 +204,61 @@ test('kalender bisa digeser antar bulan dan grid-nya lengkap', () => {
   const filled = cells.filter((c) => !c.empty);
   assert.equal(filled.length, total, 'jumlah sel tanggal harus sama dengan hari dalam bulan');
   assert.equal(cells.length % 7, 0, 'grid harus kelipatan 7');
+});
+
+/* ---------- tren mingguan (grafik batang) ---------- */
+
+test('tren mingguan mengembalikan tujuh hari terakhir berurutan', () => {
+  const state = createAdminState();
+  const week = buildWeeklyTrend(state);
+
+  assert.equal(week.length, 7, 'default tujuh hari');
+  // urutan harus sama dengan ekor sensorHistory: hari terlama dulu
+  const tail = state.sensorHistory.slice(-7);
+  assert.deepEqual(week.map((d) => d.key), tail.map((d) => d.key));
+  // label sumbu-x singkat (3 huruf) karena grafik batang sempit
+  for (const d of week) assert.equal(d.label.length, 3);
+});
+
+test('tren mingguan membawa angka yang sama dengan data sensor harian', () => {
+  const state = createAdminState();
+  const week = buildWeeklyTrend(state);
+  const byKey = new Map(state.sensorHistory.map((d) => [d.key, d]));
+
+  for (const day of week) {
+    const source = byKey.get(day.key);
+    assert.ok(source, `hari ${day.key} harus ada di sensorHistory`);
+    assert.equal(day.tAvg, source.tAvg);
+    assert.equal(day.hAvg, source.hAvg);
+    assert.equal(day.fAvg, source.fAvg);
+    assert.equal(day.healthy, source.healthy);
+  }
+});
+
+test('tren mingguan bisa diminta lebih pendek dari data yang ada', () => {
+  const state = createAdminState();
+  const three = buildWeeklyTrend(state, 3);
+  assert.equal(three.length, 3);
+  // jumlah yang diminta melebihi data tidak boleh menghasilkan sel kosong
+  const many = buildWeeklyTrend(state, 999);
+  assert.equal(many.length, state.sensorHistory.length);
+  assert.ok(many.every((d) => d.key && Number.isFinite(d.tAvg)));
+});
+
+test('grafik batang dipakai di dashboard dan riwayat, dengan CSS pendukung', async () => {
+  const main = await readFile(new URL('../src/admin/main.mjs', import.meta.url), 'utf8');
+  const css = await readAdminStyles();
+
+  assert.ok(main.includes('function barChart('), 'fungsi barChart harus ada');
+  assert.ok(main.includes('renderWeeklyTrend'), 'kartu tren mingguan harus ada');
+  // dipakai di dua tempat berbeda: dashboard + riwayat
+  const uses = main.match(/barChart\(/g) ?? [];
+  assert.ok(uses.length >= 3, `barChart dipanggil minimal 3 kali, dapat ${uses.length}`);
+
+  for (const cls of ['.ch-bar', '.ch-base', '.chart-caption', '.chart-legend', '.stat-grid--3']) {
+    assert.ok(css.includes(cls), `CSS ${cls} harus ada`);
+  }
+
+  // batang yang keluar ambang diberi warna peringatan
+  assert.ok(main.includes("'var(--warn-dot)'"), 'batang pelanggaran memakai warna peringatan');
 });

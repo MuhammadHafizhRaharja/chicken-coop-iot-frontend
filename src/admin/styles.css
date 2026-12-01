@@ -2859,6 +2859,86 @@ a { color: inherit; text-decoration: none; }
 
 .mono { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--ink-2); }
 
+/* ---------- grafik batang ---------- */
+
+.chart--bar { overflow: visible; }
+.ch-bar {
+  transform-box: fill-box;
+  transform-origin: bottom;
+  transition: opacity 140ms ease, filter 140ms ease;
+}
+.ch-base { stroke: var(--line-strong); stroke-width: 1.2; }
+
+/* Saat satu batang disorot, batang lain diredupkan agar fokus jelas.
+   Kelas dipasang dari JS karena batang ada *sebelum* .ch-hit di DOM,
+   sehingga selector saudara (sibling) tidak bisa dipakai. */
+.ch-bar { opacity: 1; }
+.chart-wrap.is-hover .ch-bar.is-dim { opacity: .38; }
+.chart-wrap.is-hover .ch-bar.is-active { opacity: 1; filter: saturate(1.15); }
+
+.chart-caption {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+/* Garis ambang: putus-putus agar beda jelas dari grid solid.
+   Warna sengaja kontras dengan batang peringatan (bukan kuning/oranye yang sama),
+   supaya garis tetap terbaca saat melintasi batang is-warn. */
+.ch-threshold {
+  stroke: var(--ink-2);
+  stroke-width: 1.4;
+  stroke-dasharray: 5 4;
+  opacity: .85;
+}
+.ch-threshold-label {
+  fill: var(--ink-2);
+  font-size: 9.5px;
+  font-weight: 800;
+  paint-order: stroke;
+  stroke: var(--surface-solid);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+/* Catatan bahwa batang tidak dimulai dari nol — supaya tinggi tidak disalahartikan. */
+.chart-scale-note {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink-3);
+  font-size: 10px;
+  font-weight: 600;
+  font-style: italic;
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 10px;
+}
+.chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.chart-legend-item i {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  background: var(--violet);
+}
+.chart-legend-item i.is-warn { background: var(--warn-dot); }
+
+.stat-grid--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
 @media (max-width: 1080px) {
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .riwayat-grid { grid-template-columns: minmax(0, 1fr); }

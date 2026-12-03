@@ -240,7 +240,7 @@ test('lampu memakai mode tetap seperti panel pengguna (tidak bisa pilih warna)',
 
 test('volume musik memvalidasi angka bulat 0-100', () => {
   const base = createAdminState();
-  assert.equal(base.actuators.music.volume, 45);
+  assert.equal(base.actuators.music.volume, 100);
   assert.equal(setMusicVolume(base, 70).actuators.music.volume, 70);
   assert.equal(setMusicVolume(base, '30').actuators.music.volume, 30);
   assert.equal(setMusicVolume(base, 0).actuators.music.volume, 0);

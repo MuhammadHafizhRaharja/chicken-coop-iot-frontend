@@ -1554,7 +1554,8 @@ a { color: inherit; text-decoration: none; }
 .vol-form { display: grid; gap: 5px; margin-top: 10px; }
 .vol-label { color: var(--ink-3); font-size: 9.5px; font-weight: 650; }
 .vol-row { display: flex; gap: 7px; }
-.vol-row input {
+.vol-row input,
+.vol-form select {
   flex: 1;
   min-width: 0;
   height: 29px;
@@ -1566,7 +1567,8 @@ a { color: inherit; text-decoration: none; }
   font-size: 11px;
   transition: border-color 160ms var(--ease), box-shadow 160ms var(--ease);
 }
-.vol-row input:focus {
+.vol-row input:focus,
+.vol-form select:focus {
   border-color: var(--violet);
   outline: none;
   box-shadow: 0 0 0 3px var(--violet-tint);

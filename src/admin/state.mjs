@@ -254,8 +254,10 @@ export function createAdminState() {
     actuators: {
       waterValve: { on: false, flowLpm: 0 },
       lighting: { on: false, mode: 'red-and-warm-white' },
-      music: { on: false, track: 'Klasik', volume: 45 },
+      pump: { on: false, remainingS: 0 },
+      music: { on: false, track: 1, volume: 100 },
     },
+    device: { url: '', connected: false, lastError: null, sensorOk: false, time: null, wifi: null, fw: null },
     notifications: SEED_NOTIFICATIONS.map((item) => ({ ...item })),
     sensorHistory: buildSensorHistory(),
     theme: 'aurora',
@@ -509,8 +511,8 @@ export function getEnvironmentModel(state) {
 
 /* ---------- kontrol aktuator ---------- */
 
-const ACTUATORS = new Set(['waterValve', 'lighting', 'music']);
-const ACTUATOR_LABEL = { waterValve: 'Valve air', lighting: 'Lampu kandang', music: 'Musik klasik' };
+const ACTUATORS = new Set(['waterValve', 'lighting', 'pump', 'music']);
+const ACTUATOR_LABEL = { waterValve: 'Valve air', lighting: 'Lampu kandang', pump: 'Pompa air minum', music: 'Musik klasik' };
 
 export function toggleActuator(state, key) {
   if (!ACTUATORS.has(key)) throw new Error(`Aktuator tidak dikenal: ${key}`);
@@ -536,16 +538,31 @@ export function setMusicVolume(state, value) {
   return logAudit(next, 'Mengubah volume musik', `${volume}%`);
 }
 
+export function setMusicTrack(state, value) {
+  const track = Number(value);
+  if (!Number.isInteger(track) || track < 1 || track > 4) throw new Error('Lagu harus nomor 1 sampai 4');
+  const next = {
+    ...state,
+    actuators: { ...state.actuators, music: { ...state.actuators.music, track } },
+  };
+  return logAudit(next, 'Mengganti lagu', `Lagu ${track}`);
+}
+
+export function setDeviceUrl(state, url) {
+  return { ...state, device: { ...state.device, url, connected: false, lastError: null } };
+}
+
 export function allActuatorsOff(state) {
   const next = {
     ...state,
     actuators: {
       waterValve: { ...state.actuators.waterValve, on: false, flowLpm: 0 },
       lighting: { ...state.actuators.lighting, on: false },
+      pump: { ...state.actuators.pump, on: false, remainingS: 0 },
       music: { ...state.actuators.music, on: false },
     },
   };
-  return logAudit(next, 'Mematikan semua aktuator', 'Valve, lampu, dan musik');
+  return logAudit(next, 'Mematikan semua aktuator', 'Valve, lampu, pompa, dan musik');
 }
 
 export function countActiveActuators(state) {
@@ -607,7 +624,7 @@ export { ACTUATORS };
 
 export function resetAdminDemo(state) {
   const fresh = createAdminState();
-  return { ...fresh, session: state.session, currentUser: state.currentUser, theme: state.theme };
+  return { ...fresh, session: state.session, currentUser: state.currentUser, theme: state.theme, device: state.device };
 }
 
 export { ADMIN_PAGES, ROLES, DEVICE_STATES };

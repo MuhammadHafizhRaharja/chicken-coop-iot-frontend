@@ -22,6 +22,8 @@ import {
   setCoopFilter,
   selectHistoryDate,
   setHistoryMonth,
+  setDeviceUrl,
+  setMusicTrack,
   setMusicVolume,
   setRuleValue,
   setThemePreference,
@@ -38,6 +40,14 @@ import {
   unreadNotificationCount,
   updateUser,
 } from './state.mjs?v=20261233';
+import {
+  DEVICE_URL_KEY,
+  MUSIC_TRACKS,
+  applyDeviceStatus,
+  createIotClient,
+  markDeviceError,
+  normalizeBaseUrl,
+} from '../iot-api.mjs';
 
 const app = document.querySelector('#app');
 const liveAnnouncer = document.querySelector('#live-announcer');
@@ -1171,17 +1181,36 @@ function actuatorCard({ key, title, subtitle, iconName, on, tone, children }) {
   </article>`;
 }
 
+function renderDeviceCard() {
+  const d = state.device;
+  const status = !d.url
+    ? 'Mode simulasi: perintah tidak dikirim ke perangkat nyata.'
+    : d.connected
+      ? `Tersambung ke ESP32 (${d.wifi?.ip || d.url})${d.time ? ` · jam perangkat ${d.time}` : ''}${d.sensorOk ? '' : ' · sensor SHT30 tidak terbaca'}`
+      : `Belum tersambung ke ${d.url}${d.lastError ? `: ${d.lastError}` : ''}`;
+  return `<section class="card rise" style="--i:0">
+    <form class="vol-form" data-action="device-url">
+      <label class="vol-label" for="device-url">Alamat perangkat ESP32</label>
+      <div class="vol-row">
+        <input id="device-url" name="url" type="text" inputmode="url" placeholder="smartpoultry.local atau 192.168.x.x" value="${d.url}">
+        <button class="btn btn--sm" type="submit">Sambungkan</button>
+      </div>
+    </form>
+    <p class="act-sub" role="status">${status}${d.url ? '. Kosongkan alamat untuk kembali ke mode simulasi.' : ''}</p>
+  </section>`;
+}
+
 function renderControl() {
   const a = state.actuators;
   const active = countActiveActuators(state);
 
   return `<div class="stack">
-    <div class="note rise" style="--i:0">${icon('info')}<span>Mode simulasi — perintah tidak dikirim ke perangkat nyata. Setiap perubahan tercatat di log aktivitas.</span></div>
+    ${renderDeviceCard()}
 
     <section class="card act-summary rise" style="--i:1">
       <div class="act-summary-copy">
         <span class="eyebrow-mini">Status aktuator</span>
-        <strong>${active} dari 3 menyala</strong>
+        <strong>${active} dari ${Object.keys(a).length} menyala</strong>
         <p>${active === 0 ? 'Semua perangkat dalam keadaan mati.' : 'Perangkat aktif akan tetap menyala sampai dimatikan manual atau dijalankan aturan otomasi.'}</p>
       </div>
       <button class="btn btn--danger" type="button" data-action="all-off"${active === 0 ? ' disabled' : ''}>${icon('power')}Matikan semua</button>
@@ -1206,11 +1235,25 @@ function renderControl() {
         <p class="act-locked">${icon('info')}Mode cahaya dikunci di panel pengguna.</p>`,
       })}
       ${actuatorCard({
+        key: 'pump', title: 'Pompa air minum', iconName: 'water', on: a.pump.on, tone: 'var(--cyan)',
+        subtitle: 'Pompa celup, mati otomatis sesuai batas waktu.',
+        children: `<div class="act-meta">
+          <div class="act-row"><span>Status</span><b>${a.pump.on ? 'Menyala' : 'Mati'}</b></div>
+          <div class="act-row"><span>Sisa waktu</span><b>${a.pump.on && a.pump.remainingS ? `${a.pump.remainingS} detik` : '–'}</b></div>
+        </div>
+        <p class="act-locked">${icon('info')}Pastikan pompa terendam air sebelum dinyalakan.</p>`,
+      })}
+      ${actuatorCard({
         key: 'music', title: 'Musik klasik', iconName: 'music', on: a.music.on, tone: 'var(--violet)',
         subtitle: 'Putar musik untuk menenangkan ayam.',
         children: `<div class="act-meta">
           <div class="act-row"><span>Status</span><b>${a.music.on ? 'Memutar' : 'Berhenti'}</b></div>
-          <div class="act-row"><span>Playlist</span><b>${a.music.track}</b></div>
+        </div>
+        <div class="vol-form">
+          <label class="vol-label" for="act-track">Lagu</label>
+          <select id="act-track" data-action="music-track">
+            ${MUSIC_TRACKS.map((title, i) => `<option value="${i + 1}"${a.music.track === i + 1 ? ' selected' : ''}>${i + 1}. ${title}</option>`).join('')}
+          </select>
         </div>
         <form class="vol-form" data-action="submit-volume">
           <label class="vol-label" for="act-volume">Volume (%)</label>
@@ -1532,6 +1575,50 @@ function act(fn, msg) {
   }
 }
 
+/* ---------- perangkat ESP32: jembatan API ---------- */
+
+let iot = null;
+
+function controlInputFocused() {
+  const el = document.activeElement;
+  return Boolean(el && app.contains(el) && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName));
+}
+
+async function refreshDevice() {
+  if (!iot) return;
+  const before = JSON.stringify([state.actuators, state.telemetry, state.device]);
+  try {
+    state = applyDeviceStatus(state, await iot.getStatus());
+  } catch (err) {
+    state = markDeviceError(state, err.message);
+  }
+  const changed = before !== JSON.stringify([state.actuators, state.telemetry, state.device]);
+  if (changed && !controlInputFocused()) paint();
+}
+
+function connectDevice(url) {
+  const base = normalizeBaseUrl(url);
+  try { base ? storage?.setItem(DEVICE_URL_KEY, base) : storage?.removeItem(DEVICE_URL_KEY); } catch { /* abaikan */ }
+  state = setDeviceUrl(state, base);
+  iot = base ? createIotClient({ baseUrl: base }) : null;
+  paint();
+  refreshDevice();
+}
+
+async function sendDevice(call, msg) {
+  try {
+    state = applyDeviceStatus(state, await call());
+    paint();
+    if (msg) toast(msg);
+  } catch (err) {
+    state = markDeviceError(state, err.message);
+    paint();
+    toast(err.message);
+  }
+}
+
+window.setInterval(refreshDevice, 5000);
+
 app.addEventListener('click', (e) => {
   const t = e.target;
 
@@ -1618,11 +1705,20 @@ app.addEventListener('click', (e) => {
   if (ta) {
     const key = ta.dataset.key;
     const wasOn = state.actuators[key]?.on;
-    act(() => toggleActuator(state, key), wasOn ? 'Perangkat dimatikan.' : 'Perangkat dinyalakan.');
+    const msg = wasOn ? 'Perangkat dimatikan.' : 'Perangkat dinyalakan.';
+    if (iot && key === 'lighting') { sendDevice(() => iot.setLamp(!wasOn), msg); return; }
+    if (iot && key === 'pump') { sendDevice(() => iot.setPump(!wasOn), msg); return; }
+    if (iot && key === 'music') { sendDevice(() => iot.setMusic({ on: !wasOn, track: state.actuators.music.track }), msg); return; }
+    act(() => toggleActuator(state, key), msg);
     return;
   }
 
   if (t.closest('[data-action="all-off"]')) {
+    if (iot) {
+      state = allActuatorsOff(state);
+      sendDevice(() => iot.allOff(), 'Semua aktuator dimatikan.');
+      return;
+    }
     act(() => allActuatorsOff(state), 'Semua aktuator dimatikan.');
     return;
   }
@@ -1665,6 +1761,14 @@ app.addEventListener('input', (e) => {
 });
 
 app.addEventListener('change', (e) => {
+  const mt = e.target.closest('[data-action="music-track"]');
+  if (mt) {
+    if (act(() => setMusicTrack(state, mt.value), 'Lagu diganti.') && iot) {
+      sendDevice(() => iot.setMusic({ track: state.actuators.music.track }));
+    }
+    return;
+  }
+
   const f = e.target.closest('[data-action="coop-filter"]');
   if (f) { act(() => setCoopFilter(state, f.value)); return; }
 
@@ -1684,7 +1788,17 @@ app.addEventListener('submit', (e) => {
   if (volForm) {
     e.preventDefault();
     const value = new FormData(volForm).get('volume');
-    act(() => setMusicVolume(state, value), 'Volume musik disimpan.');
+    if (act(() => setMusicVolume(state, value), 'Volume musik disimpan.') && iot) {
+      sendDevice(() => iot.setMusic({ volume: state.actuators.music.volume }));
+    }
+    return;
+  }
+
+  const devForm = e.target.closest('[data-action="device-url"]');
+  if (devForm) {
+    e.preventDefault();
+    connectDevice(new FormData(devForm).get('url'));
+    toast(state.device.url ? 'Menyambung ke perangkat…' : 'Kembali ke mode simulasi.');
     return;
   }
 
@@ -1739,6 +1853,12 @@ window.addEventListener('hashchange', () => {
 });
 
 renderApp();
+
+// Alamat ESP32 tersimpan lokal; kosong = mode simulasi.
+try {
+  const savedUrl = storage?.getItem(DEVICE_URL_KEY);
+  if (savedUrl) connectDevice(savedUrl);
+} catch { /* penyimpanan tidak tersedia */ }
 
 /* ---------- hover grafik: pindahkan crosshair + tooltip ---------- */
 
